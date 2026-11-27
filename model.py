@@ -7,12 +7,13 @@
 
 Run: python model.py
 Plots are saved as PNG files in the images folder and also shown in a window
-(close each one to continue).
+(close each one to continue). Numeric results are saved to results.json.
 """
 
 
 # pip install kagglehub[pandas-datasets] scikit-learn pandas matplotlib
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +36,37 @@ RANDOM_STATE = 42          # fixed seed so both teammates get the same split
 QUALITY_CUTOFF = 7         # quality >= 7 -> high quality (1)
 IMAGES_DIR = Path("images")
 IMAGES_DIR.mkdir(exist_ok=True)
+RESULTS_PATH = Path("results.json")
+
+
+def json_value(value):
+    """Turn numpy and pandas scalars into values json.dumps can write."""
+    if value is None:
+        return None
+    if isinstance(value, (np.integer,)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        value = float(value)
+        return None if np.isnan(value) else value
+    if isinstance(value, (np.bool_,)):
+        return bool(value)
+    return value
+
+
+def records_from_frame(frame):
+    return [
+        {key: json_value(val) for key, val in row.items()}
+        for row in frame.to_dict(orient="records")
+    ]
+
+
+def metric_summary(scores):
+    return {"mean": float(scores.mean()), "std": float(scores.std())}
+
+
+def save_results(payload):
+    RESULTS_PATH.write_text(json.dumps(payload, indent=2) + "\n")
+    print(f"\nSaved {RESULTS_PATH}")
 
 
 # ===============================================================
@@ -50,7 +82,8 @@ df = kagglehub.load_dataset(
     "yasserh/wine-quality-dataset",
     "WineQT.csv",
 )
-print(f"Loaded: {df.shape[0]} rows, {df.shape[1]} columns")
+n_loaded_rows, n_loaded_cols = df.shape
+print(f"Loaded: {n_loaded_rows} rows, {n_loaded_cols} columns")
 
 
 # ---------------------------------------------------------------
@@ -93,7 +126,8 @@ bad = (
     | ~df["ph"].between(0, 14)
     | ~df["quality"].between(0, 10)
 )
-print(f"\nRows with impossible values: {bad.sum()}")
+n_impossible = int(bad.sum())
+print(f"\nRows with impossible values: {n_impossible}")
 df = df[~bad]
 
 # ---------------------------------------------------------------
@@ -144,6 +178,27 @@ df.to_csv("wine_clean.csv", index=False)
 X_train.assign(high_quality=y_train).to_csv("wine_train.csv", index=False)
 X_test.assign(high_quality=y_test).to_csv("wine_test.csv", index=False)
 print("\nSaved wine_clean.csv, wine_train.csv, wine_test.csv")
+
+quality_counts = df["quality"].value_counts().sort_index()
+class_counts = df["high_quality"].value_counts()
+missing_counts = missing[missing > 0]
+results = {
+    "data": {
+        "loaded_rows": int(n_loaded_rows),
+        "loaded_columns": int(n_loaded_cols),
+        "missing_values": {str(col): int(count) for col, count in missing_counts.items()},
+        "impossible_rows": n_impossible,
+        "duplicate_rows_removed": int(n_dupes),
+        "clean_rows": int(len(df)),
+        "quality_counts": {str(int(score)): int(count) for score, count in quality_counts.items()},
+        "class_counts": {"0": int(class_counts.get(0, 0)), "1": int(class_counts.get(1, 0))},
+        "share_high_quality": float(df["high_quality"].mean()),
+        "train_rows": int(len(X_train)),
+        "train_share_high_quality": float(y_train.mean()),
+        "test_rows": int(len(X_test)),
+        "test_share_high_quality": float(y_test.mean()),
+    }
+}
 
 # The same 5 folds are used for both models, so their CV scores are directly comparable
 cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
@@ -265,6 +320,26 @@ coefs = pd.Series(
 print("\nCoefficients (standardized):")
 print(coefs.round(3).to_string())
 
+logreg_by_weight = best_per_weight[
+    ["class_weight", "param_model__C", "mean_test_score", "std_test_score"]
+].rename(columns={
+    "param_model__C": "C",
+    "mean_test_score": "f1_mean",
+    "std_test_score": "f1_std",
+})
+results["logistic_regression"] = {
+    "best_settings": {key: json_value(val) for key, val in search.best_params_.items()},
+    "best_cv_f1": float(search.best_score_),
+    "best_cv_f1_by_class_weight": records_from_frame(logreg_by_weight),
+    "cross_validation": {
+        ("pr_auc" if metric == "average_precision" else metric): metric_summary(cv_scores[f"test_{metric}"])
+        for metric in ["precision", "recall", "f1", "average_precision"]
+    },
+    "test": {key: float(val) for key, val in test_results.items()},
+    "random_guess_pr_auc_floor": float(y_test.mean()),
+    "coefficients": {feature: float(value) for feature, value in coefs.items()},
+}
+
 coefs.plot.barh(figsize=(7, 5), color=np.where(coefs > 0, "tab:green", "tab:red"))
 plt.axvline(0, color="black", linewidth=0.8)
 plt.title("Logistic regression coefficients")
@@ -339,6 +414,31 @@ imp = pd.DataFrame({
 }, index=X_train.columns).sort_values("permutation (PR-AUC drop)")
 print(imp.round(3).to_string())
 
+rf_by_weight = rf_best_per_weight[
+    ["class_weight", "param_max_depth", "param_min_samples_leaf",
+     "param_max_features", "mean_test_score", "std_test_score"]
+].rename(columns={
+    "param_max_depth": "max_depth",
+    "param_min_samples_leaf": "min_samples_leaf",
+    "param_max_features": "max_features",
+    "mean_test_score": "f1_mean",
+    "std_test_score": "f1_std",
+})
+results["random_forest"] = {
+    "best_settings": {key: json_value(val) for key, val in rf_search.best_params_.items()},
+    "best_cv_f1": float(rf_search.best_score_),
+    "best_cv_f1_by_class_weight": records_from_frame(rf_by_weight),
+    "feature_importance": [
+        {
+            "feature": feature,
+            "permutation_pr_auc_drop": float(row["permutation (PR-AUC drop)"]),
+            "permutation_std": float(row["permutation std"]),
+            "impurity": float(row["impurity"]),
+        }
+        for feature, row in imp.iterrows()
+    ],
+}
+
 imp["permutation (PR-AUC drop)"].plot.barh(
     xerr=imp["permutation std"], figsize=(7, 5), color="tab:orange")
 plt.axvline(0, color="black", linewidth=0.8)
@@ -404,6 +504,34 @@ test_table.loc["Difference (RF - LR)"] = (
 print("Test set results:")
 print(test_table.round(3).to_string())
 print(f"(random-guess PR-AUC floor = {y_test.mean():.3f})")
+
+fold_diff = {}
+for metric in METRICS:
+    diff = all_cv["Random forest"][f"test_{metric}"] - all_cv["Logistic regression"][f"test_{metric}"]
+    key = "pr_auc" if metric == "average_precision" else metric
+    fold_diff[key] = {
+        "mean_diff": float(diff.mean()),
+        "std": float(diff.std()),
+        "rf_better_folds": int((diff > 0).sum()),
+        "n_folds": int(len(diff)),
+    }
+
+results["comparison"] = {
+    "cross_validation": {
+        name: {
+            ("pr_auc" if metric == "average_precision" else metric): metric_summary(scores[f"test_{metric}"])
+            for metric in METRICS
+        }
+        for name, scores in all_cv.items()
+    },
+    "random_forest_minus_logistic_regression": fold_diff,
+    "test": {
+        name: {metric: float(test_table.loc[name, metric]) for metric in test_table.columns}
+        for name in test_table.index
+    },
+    "random_guess_pr_auc_floor": float(y_test.mean()),
+}
+save_results(results)
 
 
 # ---------------------------------------------------------------

@@ -6,19 +6,17 @@ High-quality wines are uncommon (about 13.5% of the cleaned data), so models are
 
 ## Project layout
 
-| File | What it is |
+| Path | What it is |
 | --- | --- |
 | `model.py` | Full pipeline: cleaning, both models, comparison, and plots |
-| `wine_clean.csv` | Cleaned dataset with the `high_quality` label |
-| `wine_train.csv` | Stratified 80% training split (814 rows) |
-| `wine_test.csv` | Held-out 20% test split (204 rows) |
-| `logreg_results.png` | Logistic regression confusion matrix and precision-recall curve |
-| `logreg_coefficients.png` | Standardized logistic regression coefficients |
-| `rf_feature_importance.png` | Random forest permutation importance |
-| `model_comparison.png` | Side-by-side test metrics |
-| `rf_vs_logreg_results.png` | Both confusion matrices and both precision-recall curves |
+| `results.json` | Cleaning stats, cross-validation scores, test metrics, coefficients, and feature importance |
+| `images/logreg_results.png` | Logistic regression confusion matrix and precision-recall curve |
+| `images/logreg_coefficients.png` | Standardized logistic regression coefficients |
+| `images/rf_feature_importance.png` | Random forest permutation importance |
+| `images/model_comparison.png` | Side-by-side test metrics |
+| `images/rf_vs_logreg_results.png` | Both confusion matrices and both precision-recall curves |
 
-Running `model.py` reloads the data, refits both models, and overwrites the CSVs and PNGs.
+`model.py` creates `images/` if it is missing and overwrites those PNGs on each run. The dataset is downloaded at runtime and is not stored in the repo.
 
 ## How to run
 
@@ -36,7 +34,7 @@ Then, from this directory:
 python model.py
 ```
 
-The script prints cleaning stats, cross-validation scores, and test metrics. Each plot is saved as a PNG and also opened in a window; close the window to continue. The random forest grid search is the slow step (a couple of minutes).
+The script prints cleaning stats, cross-validation scores, and test metrics, and writes those numbers to `results.json`. Each plot is saved under `images/` and also opened in a window; close the window to continue. The random forest grid search is the slow step (a couple of minutes).
 
 `RANDOM_STATE = 42` fixes the split and both models, so a rerun uses the same folds.
 
@@ -70,16 +68,8 @@ The test set has 27 high-quality wines and 177 low-quality wines.
 | Random forest, actually low | 161 | 16 |
 | Random forest, actually high | 7 | 20 |
 
-Both models beat the 0.13 random-guess floor. Logistic regression finds slightly more of the high-quality wines (recall 0.78 vs 0.74) but flags many more ordinary wines as high quality (37 false positives vs 16). The random forest is the stronger model on the metrics that matter here: F1 0.63 vs 0.49, and precision-recall AUC 0.69 vs 0.44. Its precision-recall curve stays above the logistic regression curve across most of the recall range.
+Both models beat the 0.13 random-guess floor. Logistic regression finds slightly more of the high-quality wines (recall 0.78 vs 0.74) but flags many more ordinary wines as high quality (37 false positives vs 16). The random forest is the stronger model on the metrics that matter here: F1 0.63 vs 0.49, and precision-recall AUC 0.69 vs 0.44. Its precision-recall curve stays above the logistic regression curve across most of the recall range. Those curves and the confusion matrices are in `images/model_comparison.png` and `images/rf_vs_logreg_results.png`.
 
-![Test metric comparison](model_comparison.png)
+**What the models use.** Alcohol and sulphates are the strongest signals in both models, and both treat higher alcohol and higher sulphates as evidence of high quality. Volatile acidity is the next most important feature for the forest and a strong negative coefficient for logistic regression (more volatile acidity, lower odds of high quality). Density is the largest negative logistic coefficient. Chlorides, residual sugar, and free sulfur dioxide barely move the forest’s precision-recall AUC when shuffled. The coefficient and importance charts are `images/logreg_coefficients.png` and `images/rf_feature_importance.png`.
 
-![Confusion matrices and precision-recall curves](rf_vs_logreg_results.png)
-
-**What the models use.** Alcohol and sulphates are the strongest signals in both models, and both treat higher alcohol and higher sulphates as evidence of high quality. Volatile acidity is the next most important feature for the forest and a strong negative coefficient for logistic regression (more volatile acidity, lower odds of high quality). Density is the largest negative logistic coefficient. Chlorides, residual sugar, and free sulfur dioxide barely move the forest’s precision-recall AUC when shuffled.
-
-![Logistic regression coefficients](logreg_coefficients.png)
-
-![Random forest permutation importance](rf_feature_importance.png)
-
-Cross-validation means, standard deviations, the chosen hyperparameters, and the class-weight comparison are printed when you run `model.py`. They are not stored as separate files.
+Cross-validation means, standard deviations, the chosen hyperparameters, and the class-weight comparison are printed when you run `model.py` and written to `results.json`.
