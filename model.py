@@ -1,8 +1,8 @@
-"""Wine Tasting Agent - full pipeline
+"""Wine Tasting Agent (full pipeline)
 
 1. Data cleaning: load WineQT.csv, clean it, create the binary label, stratified 80/20 split
 2. Baseline model: logistic regression
-3. Model 2: random forest
+3. Complex Model: random forest
 4. Comparison: precision, recall, F1 and PR-AUC on the same CV folds and test set
 
 Run: python model.py
@@ -32,8 +32,8 @@ from sklearn.metrics import (
     confusion_matrix, ConfusionMatrixDisplay, PrecisionRecallDisplay,
 )
 
-RANDOM_STATE = 42          # fixed seed so both teammates get the same split
-QUALITY_CUTOFF = 7         # quality >= 7 -> high quality (1)
+RANDOM_STATE = 42          
+QUALITY_CUTOFF = 7         
 IMAGES_DIR = Path("images")
 IMAGES_DIR.mkdir(exist_ok=True)
 RESULTS_PATH = Path("results.json")
@@ -69,14 +69,10 @@ def save_results(payload):
     print(f"\nSaved {RESULTS_PATH}")
 
 
-# ===============================================================
+
 # PART 1 - DATA CLEANING
-# ===============================================================
 
-
-# ---------------------------------------------------------------
-# 1. Load
-# ---------------------------------------------------------------
+# Load Data
 df = kagglehub.load_dataset(
     KaggleDatasetAdapter.PANDAS,
     "yasserh/wine-quality-dataset",
@@ -86,16 +82,12 @@ n_loaded_rows, n_loaded_cols = df.shape
 print(f"Loaded: {n_loaded_rows} rows, {n_loaded_cols} columns")
 
 
-# ---------------------------------------------------------------
-# 2. Tidy column names: "fixed acidity" -> "fixed_acidity"
-# ---------------------------------------------------------------
+
+# Rename column names
+
 df.columns = df.columns.str.strip().str.lower().str.replace(" ", "_")
 
-# ---------------------------------------------------------------
-# 3. Drop the Id column
-#    It is just a row number, not a property of the wine. Left in,
-#    a model could learn from it, and it hides duplicate rows.
-# ---------------------------------------------------------------
+# 3. Drop the Id column (not a property of wine so useless to model and prevents identifying duplicate rows)
 df = df.drop(columns=["id"], errors="ignore")
 
 FEATURES = [
@@ -105,9 +97,7 @@ FEATURES = [
 ]
 assert set(FEATURES + ["quality"]) == set(df.columns), df.columns.tolist()
 
-# ---------------------------------------------------------------
-# 4. Data types and missing values
-# ---------------------------------------------------------------
+# Data types and missing values
 df[FEATURES] = df[FEATURES].apply(pd.to_numeric, errors="coerce")
 df["quality"] = pd.to_numeric(df["quality"], errors="coerce")
 
@@ -116,11 +106,8 @@ print("\nMissing values per column:")
 print(missing[missing > 0] if missing.any() else " none")
 df = df.dropna()
 
-# ---------------------------------------------------------------
-# 5. Sanity checks: values that are physically impossible
-#    (all measurements should be non-negative, pH between 0 and 14,
-#    quality between 0 and 10)
-# ---------------------------------------------------------------
+# Sanity checks (all measurements should be non-negative, pH between 0 and 14, quality between 0 and 10)
+
 bad = (
     (df[FEATURES] < 0).any(axis=1)
     | ~df["ph"].between(0, 14)
@@ -130,18 +117,13 @@ n_impossible = int(bad.sum())
 print(f"\nRows with impossible values: {n_impossible}")
 df = df[~bad]
 
-# ---------------------------------------------------------------
-# 6. Remove exact duplicate rows
-#    The same wine appearing in both train and test would let the
-#    model "remember" answers and inflate test scores.
-# ---------------------------------------------------------------
+# Remove exact duplicate rows
+
 n_dupes = df.duplicated().sum()
 print(f"Exact duplicate rows removed: {n_dupes}")
 df = df.drop_duplicates().reset_index(drop=True)
 
-# ---------------------------------------------------------------
-# 7. Binary label: 1 = high quality (>= 7), 0 = low quality (<= 6)
-# ---------------------------------------------------------------
+# Give data binary label (1 = high quality (>= 7), 0 = low quality (<= 6))
 df["high_quality"] = (df["quality"] >= QUALITY_CUTOFF).astype(int)
 
 print(f"\nClean dataset: {len(df)} rows")
@@ -152,13 +134,7 @@ print(df["high_quality"].value_counts())
 print(f"Share high quality: {df['high_quality'].mean():.1%}")
 
 
-# ---------------------------------------------------------------
-# 8. Stratified 80/20 split
-#    "Stratified" keeps the same share of high-quality wines in
-#    both sets, which matters because they are the rare class.
-#    Note: scaling is NOT done here. The StandardScaler is fit on the
-#    training set only (inside a Pipeline) to avoid leakage.
-# ---------------------------------------------------------------
+# Stratified 80/20 split
 X = df[FEATURES]
 y = df["high_quality"]
 
@@ -170,10 +146,7 @@ print(f"\nTrain: {len(X_train)} rows, {y_train.mean():.1%} high quality")
 print(f"Test: {len(X_test)} rows, {y_test.mean():.1%} high quality")
 
 
-# ---------------------------------------------------------------
-# 9. Save copies of the clean data and the split (optional - the rest
-#    of this notebook keeps working from the variables above)
-# ---------------------------------------------------------------
+# Save copies of the clean data and the split 
 df.to_csv("wine_clean.csv", index=False)
 X_train.assign(high_quality=y_train).to_csv("wine_train.csv", index=False)
 X_test.assign(high_quality=y_test).to_csv("wine_test.csv", index=False)
@@ -203,29 +176,18 @@ results = {
 # The same 5 folds are used for both models, so their CV scores are directly comparable
 cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE)
 
-
-# ===============================================================
 # PART 2 - BASELINE MODEL: LOGISTIC REGRESSION
-# ===============================================================
 
-
-# ---------------------------------------------------------------
-# 1. Pipeline: scale features, then logistic regression
-#    The scaler sits inside the pipeline so that during cross-validation
-#    it is fit only on the training folds (no peeking at validation data).
-# ---------------------------------------------------------------
+# Pipeline: scale features, then logistic regression
 pipe = Pipeline([
     ("scaler", StandardScaler()),
     ("model", LogisticRegression(max_iter=5000, random_state=RANDOM_STATE)),
 ])
 
 
-# ---------------------------------------------------------------
-# 2. Hyperparameters to try
-#    C: regularization strength (smaller C = simpler model)
-#    class_weight: None (default) vs "balanced" (mistakes on the rare
-#    high-quality class cost more) - the comparison from the proposal
-# ---------------------------------------------------------------
+# Hyperparameters to try:
+#    1. C: regularization strength (smaller C = simpler model)
+#    2. class_weight: None (default) vs "balanced" (mistakes on the rare high-quality class cost more)
 param_grid = {
     "model__C": [0.001, 0.01, 0.1, 1, 10, 100],
     "model__class_weight": [None, "balanced"],
@@ -252,10 +214,8 @@ print(best_per_weight[["class_weight", "param_model__C", "mean_test_score", "std
       .to_string(index=False))
 
 
-# ---------------------------------------------------------------
-# 3. Cross-validation spread for the chosen model (mean +/- std)
-#    This is the "normal variation" the random forest must beat.
-# ---------------------------------------------------------------
+
+# Cross-validation spread for the chosen model (mean +/- std)
 best_model = search.best_estimator_
 cv_scores = cross_validate(
     best_model, X_train, y_train, cv=cv,
@@ -268,10 +228,7 @@ for m in ["precision", "recall", "f1", "average_precision"]:
     print(f" {name:<10} {s.mean():.3f} +/- {s.std():.3f}")
 
 
-# ---------------------------------------------------------------
 # 4. Final evaluation on the held-out test set (done once)
-#    GridSearchCV has already refit the best model on all training data.
-# ---------------------------------------------------------------
 y_pred = best_model.predict(X_test)                 # 0.5 threshold
 y_prob = best_model.predict_proba(X_test)[:, 1]     # probability of high quality
 
@@ -287,9 +244,7 @@ for k, v in test_results.items():
 print(f" (random-guess PR-AUC floor = {y_test.mean():.3f})")
 
 
-# ---------------------------------------------------------------
-# 5. Plots: confusion matrix and precision-recall curve
-# ---------------------------------------------------------------
+# Plots: confusion matrix and precision-recall curve
 fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
 
 ConfusionMatrixDisplay(
@@ -309,11 +264,7 @@ plt.savefig(IMAGES_DIR / "logreg_results.png", dpi=150)
 plt.show()
 
 
-# ---------------------------------------------------------------
-# 6. Coefficients: which features push a wine toward high quality
-#    Features were standardized, so sizes are comparable: a coefficient
-#    is the change in log-odds for a one-standard-deviation increase.
-# ---------------------------------------------------------------
+# Coefficients: which features push a wine toward high quality
 coefs = pd.Series(
     best_model.named_steps["model"].coef_[0], index=X_train.columns
 ).sort_values()
@@ -349,20 +300,15 @@ plt.savefig(IMAGES_DIR / "logreg_coefficients.png", dpi=150)
 plt.show()
 
 
-# ===============================================================
 # PART 3 - RANDOM FOREST
-# ===============================================================
 
 
-# ---------------------------------------------------------------
-# 1. Random forest + hyperparameter search
-#    No scaler: trees split on thresholds, so feature scale does not matter.
-#    max_depth / min_samples_leaf: limit how deep trees grow (overfitting control)
-#    max_features: how many features each split may consider (tree diversity)
-#    class_weight: None vs "balanced" vs "balanced_subsample" (balanced per
-#    bootstrap sample) - the same class-weighting comparison as the baseline
-#    Takes about 2 minutes on Colab.
-# ---------------------------------------------------------------
+
+# Random forest + hyperparameter search
+#.   Hyperparameter's to try: 
+#       1. max_depth / min_samples_leaf: limit how deep trees grow (overfitting control)
+#       2. max_features: how many features each split may consider (tree diversity)
+#       3. class_weight: None vs "balanced" vs "balanced_subsample" 
 rf = RandomForestClassifier(n_estimators=300, random_state=RANDOM_STATE, n_jobs=-1)
 
 rf_param_grid = {
@@ -374,7 +320,7 @@ rf_param_grid = {
 
 rf_search = GridSearchCV(
     rf, rf_param_grid, cv=cv,
-    scoring="f1",           # same selection rule as the baseline
+    scoring="f1",           
     n_jobs=-1,
 )
 rf_search.fit(X_train, y_train)
@@ -393,16 +339,10 @@ print(rf_best_per_weight[["class_weight", "param_max_depth", "param_min_samples_
                        "std_test_score": "F1 std"})
       .to_string(index=False))
 
-rf_best = rf_search.best_estimator_   # already refit on all training data
+rf_best = rf_search.best_estimator_  
 
 
-# ---------------------------------------------------------------
-# 2. Feature importance
-#    Permutation importance: how much PR-AUC drops on the test set when one
-#    feature's values are shuffled. Unlike the built-in impurity importance it
-#    is not biased toward features with many distinct values, and it can be
-#    compared with the logistic regression coefficients above.
-# ---------------------------------------------------------------
+# Feature importance (shuffle a feature's vlaues and measure how much PR-AUC drops)
 perm = permutation_importance(
     rf_best, X_test, y_test, scoring="average_precision",
     n_repeats=30, random_state=RANDOM_STATE, n_jobs=-1,
@@ -449,14 +389,10 @@ plt.savefig(IMAGES_DIR / "rf_feature_importance.png", dpi=150)
 plt.show()
 
 
-# ===============================================================
 # PART 4 - COMPARISON: LOGISTIC REGRESSION VS. RANDOM FOREST
-# ===============================================================
 
 
-# ---------------------------------------------------------------
-# 1. Cross-validation: mean +/- std on the same 5 folds
-# ---------------------------------------------------------------
+# Cross-validation: mean +/- std on the same 5 folds
 METRICS = ["precision", "recall", "f1", "average_precision"]   # average_precision = PR-AUC
 models = {"Logistic regression": best_model, "Random forest": rf_best}
 
@@ -474,7 +410,6 @@ print("Cross-validation (5 folds), mean +/- std:")
 print(cv_table.to_string())
 
 # Paired comparison: same folds, so compare fold by fold.
-# A difference smaller than the fold-to-fold spread is not a real win.
 print("\nRandom forest minus logistic regression, per fold:")
 for m in METRICS:
     d = all_cv["Random forest"][f"test_{m}"] - all_cv["Logistic regression"][f"test_{m}"]
@@ -483,9 +418,7 @@ for m in METRICS:
           f"RF better in {(d > 0).sum()}/5 folds")
 
 
-# ---------------------------------------------------------------
-# 2. Test set: both models, done once
-# ---------------------------------------------------------------
+# Test set
 test_rows, preds = {}, {}
 for name, m in models.items():
     pred = m.predict(X_test)                # 0.5 threshold
@@ -534,9 +467,7 @@ results["comparison"] = {
 save_results(results)
 
 
-# ---------------------------------------------------------------
-# 3. Side-by-side bar chart of the four metrics (test set)
-# ---------------------------------------------------------------
+# Side-by-side bar chart of the four metrics (test set)
 ax = test_table.loc[["Logistic regression", "Random forest"]].T.plot.bar(
     figsize=(8, 4.5), rot=0, color=["tab:blue", "tab:orange"])
 ax.axhline(y_test.mean(), linestyle="--", color="gray", linewidth=1, label="PR-AUC random floor")
@@ -551,9 +482,7 @@ plt.savefig(IMAGES_DIR / "model_comparison.png", dpi=150)
 plt.show()
 
 
-# ---------------------------------------------------------------
-# 4. Confusion matrices and precision-recall curves, both models
-# ---------------------------------------------------------------
+# Confusion matrices and precision-recall curves, both models
 fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
 
 for ax, (name, (pred, _)) in zip(axes[:2], preds.items()):
